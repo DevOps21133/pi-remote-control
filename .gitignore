@@ -1,0 +1,6 @@
+keys/
+android/build/
+*.apk
+*.jks
+*.pass
+node_modules/

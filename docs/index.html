@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pi Remote Control: your Pi session on your phone</title>
+<meta name="description" content="Control a running Pi coding agent from your Android phone, by text or voice. Type /remote, scan the code. No server, no account.">
+<meta property="og:title" content="Pi Remote Control">
+<meta property="og:description" content="Your Pi session on your phone. Type /remote, scan the code. No server, no account.">
+<meta property="og:image" content="https://devops21133.github.io/pi-remote-control/chat.png">
+<link rel="icon" href="icon.png">
+<style>
+  :root { --bg:#14151a; --panel:#1b1c23; --line:#2a2c36; --text:#e6e6ea; --dim:#8b8d98; --accent:#c792d8; --green:#5fd7a7; --code:#0f1014; }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.6 ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace; -webkit-font-smoothing:antialiased; }
+  a { color:var(--accent); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .wrap { max-width:1040px; margin:0 auto; padding:0 22px; }
+  header { display:flex; align-items:center; justify-content:space-between; padding:22px 0; }
+  .brand { display:flex; align-items:center; gap:12px; font-weight:700; color:var(--text); }
+  .brand img { width:34px; height:34px; border-radius:8px; }
+  nav a { margin-left:22px; color:var(--dim); }
+  .hero { display:grid; grid-template-columns:1.15fr .85fr; gap:40px; align-items:center; padding:36px 0 64px; }
+  h1 { font-size:clamp(34px,5.4vw,56px); line-height:1.08; margin:0 0 18px; letter-spacing:-1px; }
+  h1 span { color:var(--accent); }
+  .lead { color:var(--dim); font-size:18px; max-width:34em; margin:0 0 28px; }
+  .btns { display:flex; flex-wrap:wrap; gap:12px; }
+  .btn { display:inline-block; padding:14px 22px; border-radius:12px; font-weight:700; border:1px solid var(--line); color:var(--text); background:var(--panel); }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#17121a; }
+  .btn:hover { text-decoration:none; filter:brightness(1.1); }
+  .note { color:var(--dim); font-size:13px; margin-top:14px; }
+  .phone { justify-self:center; width:min(300px,78vw); border-radius:34px; border:1px solid var(--line); padding:10px; background:#0b0c0f; box-shadow:0 30px 80px rgba(0,0,0,.55), 0 0 0 1px #000; }
+  .phone img { display:block; width:100%; border-radius:26px; }
+  h2 { font-size:26px; margin:0 0 8px; }
+  section { padding:54px 0; border-top:1px solid var(--line); }
+  .sub { color:var(--dim); margin:0 0 30px; }
+  .steps { display:grid; gap:16px; counter-reset:s; }
+  .step { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:22px 22px 22px 74px; position:relative; }
+  .step::before { counter-increment:s; content:counter(s); position:absolute; left:22px; top:22px; width:36px; height:36px; border-radius:50%; background:var(--accent); color:#17121a; font-weight:700; display:grid; place-items:center; }
+  .step h3 { margin:0 0 6px; font-size:18px; }
+  .step p { margin:6px 0 0; color:var(--dim); }
+  pre { background:var(--code); border:1px solid var(--line); border-radius:10px; padding:13px 15px; margin:12px 0 0; overflow-x:auto; color:var(--green); font-size:14px; position:relative; }
+  pre button { position:absolute; right:8px; top:8px; background:var(--panel); color:var(--dim); border:1px solid var(--line); border-radius:7px; font:inherit; font-size:12px; padding:3px 9px; cursor:pointer; }
+  code { color:var(--green); }
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:16px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:22px; }
+  .card h3 { margin:0 0 6px; font-size:17px; color:var(--accent); }
+  .card p { margin:0; color:var(--dim); font-size:15px; }
+  .shots { display:grid; grid-template-columns:repeat(3,1fr); gap:18px; }
+  .shots img { width:100%; border-radius:20px; border:1px solid var(--line); }
+  .credit { background:var(--panel); border:1px solid var(--line); border-left:3px solid var(--accent); border-radius:12px; padding:22px; }
+  .credit p { margin:0 0 10px; color:var(--dim); }
+  .credit p:last-child { margin:0; }
+  ul { color:var(--dim); padding-left:20px; margin:0; }
+  li { margin:6px 0; }
+  footer { border-top:1px solid var(--line); padding:28px 0 44px; color:var(--dim); font-size:14px; }
+  @media (max-width:820px) { .hero { grid-template-columns:1fr; } .grid, .shots { grid-template-columns:1fr; } .shots img { max-width:320px; margin:0 auto; display:block; } nav a:not(:last-child) { display:none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <a class="brand" href="#"><img src="icon.png" alt="">Pi Remote Control</a>
+    <nav><a href="#setup">Set up</a><a href="#security">Security</a><a href="https://github.com/DevOps21133/pi-remote-control">GitHub</a></nav>
+  </header>
+
+  <div class="hero">
+    <div>
+      <h1>Your <span>Pi</span> session, on your phone.</h1>
+      <p class="lead">Type <code>/remote</code> in Pi, scan the code, and keep working with your agent from anywhere, by text or by voice. No server, no account.</p>
+      <div class="btns">
+        <a class="btn primary" href="https://devops21133.github.io/pi-remote-control/pi-remote-control.apk">Download for Android</a>
+        <a class="btn" href="#setup">Set up in 4 steps</a>
+      </div>
+      <p class="note">Android 8 or newer · 0.3 MB · free and open source (MIT)</p>
+    </div>
+    <div class="phone"><img src="chat.png" alt="A Pi session in the app"></div>
+  </div>
+
+  <section id="setup">
+    <h2>Set up in 4 steps</h2>
+    <p class="sub">You need a computer running Pi and an Android phone.</p>
+    <div class="steps">
+      <div class="step">
+        <h3>Get Pi, the terminal agent</h3>
+        <p>Skip this if you already have Pi 1.12 or newer. Pi is the coding agent this app controls: <a href="https://pi.dev">pi.dev</a></p>
+        <pre><code>npm install -g @earendil-works/pi-coding-agent</code></pre>
+      </div>
+      <div class="step">
+        <h3>Add the /remote command to Pi</h3>
+        <p>One line in your terminal. It installs the extension from GitHub.</p>
+        <pre><code>pi install git:github.com/DevOps21133/pi-remote-control</code></pre>
+      </div>
+      <div class="step">
+        <h3>Install the app on your phone</h3>
+        <p><a href="https://devops21133.github.io/pi-remote-control/pi-remote-control.apk">Download pi-remote-control.apk</a> on the phone and open it. Android asks once to allow installing from this source.</p>
+      </div>
+      <div class="step">
+        <h3>Type /remote and scan</h3>
+        <p>Start <code>pi</code> and type <code>/remote</code>. A QR code appears above the input line. In the app tap <b>Add a connection</b>, then <b>Scan code</b>. You are in your session.</p>
+        <p>The first <code>/remote</code> fetches a small tunnel program once (about 40 MB). The code is new each time <code>/remote</code> starts: scan it once per session.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>What it does</h2>
+    <p class="sub">Open the app and your computers are in front of you.</p>
+    <div class="grid">
+      <div class="card"><h3>Live session</h3><p>The conversation streams to your phone as Pi writes it. Thinking and tool calls included.</p></div>
+      <div class="card"><h3>Voice</h3><p>Speak your prompt, have the answer read aloud, or go hands-free and just talk.</p></div>
+      <div class="card"><h3>Stop button</h3><p>Interrupt a running task from the sofa, the train or another country.</p></div>
+      <div class="card"><h3>Any model</h3><p>It controls Pi, so it works with whatever Pi runs: cloud models or your own local ones.</p></div>
+      <div class="card"><h3>No server</h3><p><code>/remote</code> opens a free Cloudflare quick tunnel from your computer. Nothing to host.</p></div>
+      <div class="card"><h3>Small and plain</h3><p>0.3 MB, no trackers, no accounts. Plain Java, source on GitHub.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Screens</h2>
+    <p class="sub">Connections, chat, pairing.</p>
+    <div class="shots"><img src="list.png" alt="Connections list"><img src="chat.png" alt="Chat"><img src="add.png" alt="Add a connection"></div>
+  </section>
+
+  <section id="security">
+    <h2>Security, in plain words</h2>
+    <p class="sub">The app can type into an agent that runs commands on your computer. Know what protects it.</p>
+    <ul>
+      <li>The QR code holds the address and a 48-character access token. Treat it like a password.</li>
+      <li>Eight wrong tokens from one address lock it out for 15 minutes.</li>
+      <li><code>/remote stop</code>, or closing Pi, closes the tunnel. Nothing listens while Pi is closed.</li>
+      <li>With the quick tunnel, traffic passes through Cloudflare. For a fixed address on your own server, see the <a href="https://github.com/DevOps21133/pi-remote-control#a-fixed-address-with-your-own-relay">README</a>.</li>
+      <li>Voice recognition uses your phone's speech service, which may send audio to its provider. Your session and your model stay on your computer.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Built on Pi</h2>
+    <p class="sub">Credit where it belongs.</p>
+    <div class="credit">
+      <p><a href="https://github.com/earendil-works/pi"><b>Pi</b></a> is the open-source terminal coding agent by Mario Zechner and the team at Earendil. Its extension API is the reason an add-on like this can exist at all. Get the original at <a href="https://pi.dev">pi.dev</a> and on <a href="https://github.com/earendil-works/pi">GitHub</a>.</p>
+      <p>Pi Remote Control is an independent community project. It is not made or endorsed by the Pi team.</p>
+    </div>
+  </section>
+
+  <footer>MIT license · <a href="https://github.com/DevOps21133/pi-remote-control">Source on GitHub</a> · <a href="https://github.com/DevOps21133/pi-remote-control/issues">Report a problem</a></footer>
+</div>
+<script>
+  document.querySelectorAll("pre").forEach(function (pre) {
+    var b = document.createElement("button");
+    b.textContent = "copy";
+    b.onclick = function () { navigator.clipboard.writeText(pre.querySelector("code").textContent); b.textContent = "copied"; setTimeout(function () { b.textContent = "copy"; }, 1200); };
+    pre.appendChild(b);
+  });
+</script>
+</body>
+</html>
