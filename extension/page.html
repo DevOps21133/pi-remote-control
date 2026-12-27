@@ -125,7 +125,7 @@
         if (r.status === 401 || r.status === 429) { dot.className = ""; meta.textContent = token ? "token rejected: open the full address from /remote again" : "no token: open the full address from /remote"; return; }
         if (!r.ok) throw new Error("offline");
         const d = await r.json();
-        if (d.reset) { log.textContent = ""; live = {}; seen = 0; d.items.forEach(addItem); setState(d.state); scroll(true); }
+        if (d.reset) { log.textContent = ""; live = {}; seen = 0; d.items.forEach(addItem); for (const k of ["thinking", "assistant"]) if (d.live && d.live[k]) live[k] = bubble(k, d.live[k]); setState(d.state); scroll(true); }
         else d.events.forEach((e) => handle(e.event, e.data));
         after = d.seq;
       } catch (e) {

@@ -9,6 +9,7 @@ import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -35,6 +36,8 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -64,8 +67,20 @@ public class ChatActivity extends Activity {
     private boolean online;
     private boolean busy;
     private int seen;
+    private long after = -1;             // place in Pi's list of events; a reconnect goes on from here
+    private volatile int generation;     // only the newest stream thread may change the screen
     private final Map<String, TextView> live = new HashMap<>();
     private final Map<String, StringBuilder> liveText = new HashMap<>();
+    // The answer that is being written: finished paragraphs sit in views of their own, so a new word redraws
+    // one paragraph and not the whole answer.
+    private final ArrayList<TextView> parts = new ArrayList<>();
+    private int frozen;                  // characters of the running answer that are in finished views
+    private boolean tailInCode;          // the unfinished part starts inside a code block
+    private final LinkedHashSet<String> dirty = new LinkedHashSet<>();
+    private boolean renderPosted, speechDue;
+    private long nextRender;
+    private boolean follow = true;       // the view stays at the newest text until the person scrolls up
+    private boolean selfScroll;
 
     private boolean speak, hands;
     private int lang;
@@ -99,6 +114,19 @@ public class ChatActivity extends Activity {
         log.setPadding(Ui.dp(this, 14), Ui.dp(this, 8), Ui.dp(this, 14), Ui.dp(this, 12));
         scroll.addView(log);
         root.addView(scroll, Ui.lp(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        // Follow the newest text until the person scrolls up, and again once they are back at the end.
+        scroll.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+            public void onScrollChange(View v, int x, int y, int oldX, int oldY) {
+                if (!selfScroll) follow = atBottom();
+            }
+        });
+        View.OnLayoutChangeListener grown = new View.OnLayoutChangeListener() {
+            public void onLayoutChange(View v, int l, int t, int r, int b, int oldL, int oldT, int oldR, int oldB) {
+                if (follow && b - t != oldB - oldT) pinBottom();
+            }
+        };
+        log.addOnLayoutChangeListener(grown);
+        scroll.addOnLayoutChangeListener(grown);
 
         root.addView(footer());
         setContentView(root);
@@ -280,13 +308,25 @@ public class ChatActivity extends Activity {
     // ---------- conversation ----------
 
     private boolean atBottom() {
-        return log.getHeight() - scroll.getScrollY() - scroll.getHeight() < Ui.dp(this, 120);
+        return log.getHeight() - scroll.getScrollY() - scroll.getHeight() < Ui.dp(this, 80);
+    }
+
+    /**
+     * Puts the newest text at the lower edge. Not fullScroll: that hands the focus to the lowest text, and a
+     * focused text taller than the screen is scrolled back to its first line on every change, so a long answer
+     * stood still at its start while it was written.
+     */
+    private void pinBottom() {
+        selfScroll = true;
+        scroll.scrollTo(0, Math.max(0, log.getHeight() - scroll.getHeight()));
+        selfScroll = false;
     }
 
     private void toBottom() {
+        follow = true;
         scroll.post(new Runnable() {
             public void run() {
-                scroll.fullScroll(View.FOCUS_DOWN);
+                if (follow) pinBottom();
             }
         });
     }
@@ -313,7 +353,6 @@ public class ChatActivity extends Activity {
             t.setTextColor(Ui.TEXT);
             t.setLineSpacing(Ui.dp(this, 3), 1f);
             t.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
-            t.setTextIsSelectable(true);
         } else if ("thinking".equals(kind)) {
             t.setTextSize(13);
             t.setTextColor(Ui.DIM);
@@ -324,6 +363,10 @@ public class ChatActivity extends Activity {
             t.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
                     t.setMaxLines(t.getMaxLines() == 3 ? Integer.MAX_VALUE : 3);
+                    if (live.get("thinking") == t) {
+                        dirty.add("thinking");
+                        scheduleRender();
+                    }
                 }
             });
         } else if ("tool".equals(kind)) {
@@ -344,38 +387,50 @@ public class ChatActivity extends Activity {
     }
 
     private void setText(TextView t, String kind, String text) {
-        if ("assistant".equals(kind)) t.setText(markdown(text));
+        if ("assistant".equals(kind)) t.setText(markdown(text, false));
         else if ("tool".equals(kind)) t.setText("\u25b8 " + text);
         else t.setText(text);
     }
 
-    /** Small markdown subset: fenced code, inline code and bold. */
-    private CharSequence markdown(String src) {
+    /** Small markdown subset: fenced code, inline code and bold. code: the text starts inside a code block. */
+    private CharSequence markdown(String src, boolean code) {
         SpannableStringBuilder out = new SpannableStringBuilder();
-        String[] lines = src.split("\n", -1);
-        boolean code = false;
-        for (int i = 0; i < lines.length; i++) {
-            String line = lines[i];
+        int at = 0;
+        while (true) {
+            int nl = src.indexOf('\n', at);
+            String line = src.substring(at, nl < 0 ? src.length() : nl);
             if (line.trim().startsWith("```")) {
                 code = !code;
-                continue;
-            }
-            int start = out.length();
-            if (code) {
-                out.append(line);
-                out.setSpan(new TypefaceSpan("monospace"), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                out.setSpan(new ForegroundColorSpan(Ui.GREEN), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             } else {
-                inline(out, line);
+                int start = out.length();
+                if (code) {
+                    out.append(line);
+                    out.setSpan(new TypefaceSpan("monospace"), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    out.setSpan(new ForegroundColorSpan(Ui.GREEN), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                } else {
+                    inline(out, line);
+                }
+                if (nl >= 0) out.append("\n");
             }
-            if (i < lines.length - 1) out.append("\n");
+            if (nl < 0) return out;
+            at = nl + 1;
         }
-        return out;
     }
 
     private void inline(SpannableStringBuilder out, String line) {
-        int i = 0;
-        while (i < line.length()) {
+        int i = 0, n = line.length();
+        while (i < n) {
+            // plain text up to the next mark goes in as one piece
+            int star = line.indexOf("**", i), tick = line.indexOf('`', i);
+            int next = star < 0 ? tick : tick < 0 ? star : Math.min(star, tick);
+            if (next < 0) {
+                out.append(line, i, n);
+                return;
+            }
+            if (next > i) {
+                out.append(line, i, next);
+                i = next;
+            }
             if (line.startsWith("**", i)) {
                 int end = line.indexOf("**", i + 2);
                 if (end > i) {
@@ -408,32 +463,161 @@ public class ChatActivity extends Activity {
         seen = id;
         String kind = it.optString("kind");
         String text = it.optString("text");
-        boolean stick = atBottom();
         TextView t = live.remove(kind);
         liveText.remove(kind);
+        if ("assistant".equals(kind)) {
+            if (!parts.isEmpty()) {
+                // The finished answer becomes one text again, in the first of its views, so all of it can be selected.
+                t = parts.get(0);
+                for (int i = 1; i < parts.size(); i++) log.removeView(parts.get(i));
+                LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) t.getLayoutParams();
+                lp.width = LinearLayout.LayoutParams.WRAP_CONTENT;
+                lp.bottomMargin = Ui.dp(this, 5);
+                t.setLayoutParams(lp);
+                int p = Ui.dp(this, 4);
+                t.setPadding(p, p, p, p);
+            }
+            parts.clear();
+            frozen = 0;
+            tailInCode = false;
+        }
         if (t == null) t = bubble(kind);
+        // Text that can be selected is slow to change, so an answer becomes selectable when it is complete.
+        if ("assistant".equals(kind)) t.setTextIsSelectable(true);
         setText(t, kind, text);
-        if (stick) toBottom();
     }
 
-    private void onDelta(JSONObject d) {
-        String kind = d.optString("kind");
-        String text = d.optString("text");
-        boolean stick = atBottom();
-        TextView t = live.get(kind);
-        if (t == null) {
-            t = bubble(kind);
-            live.put(kind, t);
-            liveText.put(kind, new StringBuilder());
-        }
+    /** Words of the answer or of the thinking that is being written. They are drawn by render(), not here. */
+    private void feed(String kind, String text, boolean aloud) {
+        if (text.isEmpty()) return;
         StringBuilder sb = liveText.get(kind);
-        sb.append(text);
-        setText(t, kind, sb.toString());
-        if ("assistant".equals(kind)) {
-            speakBuf.append(text);
-            flushSpeech(false);
+        if (sb == null) {
+            sb = new StringBuilder();
+            liveText.put(kind, sb);
+            if ("assistant".equals(kind)) part();
+            else live.put(kind, bubble(kind));
         }
-        if (stick) toBottom();
+        sb.append(text);
+        dirty.add(kind);
+        if (aloud && "assistant".equals(kind)) {
+            speakBuf.append(text);
+            speechDue = true;
+        }
+    }
+
+    /** A view for the next piece of the running answer, directly under the piece before it. */
+    private TextView part() {
+        TextView t = bubble("assistant");
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) t.getLayoutParams();
+        lp.width = LinearLayout.LayoutParams.MATCH_PARENT;
+        if (!parts.isEmpty()) {
+            lp.topMargin = 0;
+            t.setPadding(t.getPaddingLeft(), 0, t.getPaddingRight(), t.getPaddingBottom());
+        }
+        t.setLayoutParams(lp);
+        parts.add(t);
+        return t;
+    }
+
+    /**
+     * Where the unfinished text can be cut so that what lies before the cut never changes again: at the line break
+     * after an empty line outside a code block, or, when one paragraph or code block is very long, at the end of
+     * any finished line. Returns the index of that line break or -1; codeAfter[0] says whether the text behind it
+     * is inside a code block. Pieces are at least 600 characters, so an answer never becomes hundreds of views.
+     */
+    private static int cutPoint(String tail, boolean code, boolean[] codeAfter) {
+        int para = -1, any = -1;
+        boolean anyCode = false;
+        int at = 0;
+        while (true) {
+            int nl = tail.indexOf('\n', at);
+            if (nl < 0) break;
+            String line = tail.substring(at, nl).trim();
+            boolean fence = line.startsWith("```");
+            if (fence) code = !code;
+            if (!fence && !code && line.isEmpty() && nl >= 600) para = nl;
+            if (!fence && nl >= 600) {
+                any = nl;
+                anyCode = code;
+            }
+            at = nl + 1;
+        }
+        if (para >= 0) {
+            codeAfter[0] = false;
+            return para;
+        }
+        if (any >= 0 && tail.length() > 2400) {
+            codeAfter[0] = anyCode;
+            return any;
+        }
+        return -1;
+    }
+
+    private void renderAnswer(StringBuilder sb) {
+        if (parts.isEmpty()) part();
+        String tail = sb.substring(Math.min(frozen, sb.length()));
+        boolean[] codeAfter = {tailInCode};
+        int cut = cutPoint(tail, tailInCode, codeAfter);
+        if (cut >= 0) {
+            TextView done = parts.get(parts.size() - 1);
+            done.setText(markdown(tail.substring(0, cut), tailInCode));
+            // No longer the last piece: below it comes the gap that two lines of one text have between them.
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) done.getLayoutParams();
+            lp.bottomMargin = 0;
+            done.setLayoutParams(lp);
+            done.setPadding(done.getPaddingLeft(), done.getPaddingTop(), done.getPaddingRight(), Ui.dp(this, 3));
+            frozen += cut + 1;
+            tailInCode = codeAfter[0];
+            tail = tail.substring(cut + 1);
+            part();
+        }
+        parts.get(parts.size() - 1).setText(markdown(tail, tailInCode));
+    }
+
+    /** While thinking is written and its bubble is closed, the newest words are shown; opened, all of it. */
+    private static CharSequence shownThinking(TextView t, StringBuilder sb) {
+        if (t.getMaxLines() != 3 || sb.length() <= 150) return sb.toString();
+        String end = sb.substring(sb.length() - 130).replace('\n', ' ');
+        int space = end.indexOf(' ');
+        return "\u2026 " + (space >= 0 && space < 30 ? end.substring(space + 1) : end);
+    }
+
+    /** Draws what arrived since the last time. Words come faster than a screen can show them one by one. */
+    private final Runnable render = new Runnable() {
+        public void run() {
+            renderPosted = false;
+            if (dirty.isEmpty()) return;
+            long t0 = SystemClock.uptimeMillis();
+            for (String kind : dirty) {
+                StringBuilder sb = liveText.get(kind);
+                if (sb == null) continue;
+                if ("assistant".equals(kind)) {
+                    renderAnswer(sb);
+                } else {
+                    TextView t = live.get(kind);
+                    if (t != null) t.setText("thinking".equals(kind) ? shownThinking(t, sb) : sb.toString());
+                }
+            }
+            dirty.clear();
+            // At most 30 times a second, and less often on a phone that needs long for it.
+            long now = SystemClock.uptimeMillis();
+            nextRender = now + Math.max(33, (now - t0) * 3);
+        }
+    };
+
+    private void scheduleRender() {
+        if (renderPosted || dirty.isEmpty()) return;
+        renderPosted = true;
+        main.postAtTime(render, Math.max(SystemClock.uptimeMillis(), nextRender));
+    }
+
+    private void clearLive() {
+        live.clear();
+        liveText.clear();
+        parts.clear();
+        frozen = 0;
+        tailInCode = false;
+        dirty.clear();
     }
 
     private void setState(JSONObject s) {
@@ -456,11 +640,13 @@ public class ChatActivity extends Activity {
         if ("hello".equals(event)) {
             log.removeAllViews();
             emptyHint = null;
-            live.clear();
-            liveText.clear();
+            clearLive();
             seen = 0;
             JSONArray items = data.optJSONArray("items");
             if (items != null) for (int i = 0; i < items.length(); i++) addItem(items.optJSONObject(i));
+            // An answer that is being written right now is shown from its first word, without reading it aloud again.
+            JSONObject running = data.optJSONObject("live");
+            if (running != null) for (String kind : new String[]{"thinking", "assistant"}) feed(kind, running.optString(kind, ""), false);
             if (log.getChildCount() == 0) {
                 emptyHint = Ui.text(this, "Connected. Say or type something.", 14, Ui.DIM);
                 emptyHint.setPadding(Ui.dp(this, 4), Ui.dp(this, 10), 0, 0);
@@ -472,34 +658,47 @@ public class ChatActivity extends Activity {
         } else if ("item".equals(event)) {
             addItem(data);
         } else if ("delta".equals(event)) {
-            onDelta(data);
+            feed(data.optString("kind"), data.optString("text"), true);
         } else if ("state".equals(event)) {
             setState(data);
         } else if ("stream_end".equals(event)) {
-            live.clear();
-            liveText.clear();
+            if (!dirty.isEmpty()) {
+                main.removeCallbacks(render);
+                render.run();
+            }
+            clearLive();
             flushSpeech(true);
         }
     }
 
     private void startStream() {
         started = true;
+        final int mine = ++generation;
+        final long[] cursor = {after};
         streamThread = new Thread(new Runnable() {
             public void run() {
-                while (started) {
-                    Api.stream(conn, new Api.Events() {
+                while (started && mine == generation) {
+                    Api.stream(conn, cursor, new Api.Events() {
                         public void onOpen() {
                             main.post(new Runnable() {
                                 public void run() {
-                                    online = true;
+                                    if (mine == generation) online = true;
                                 }
                             });
                         }
 
-                        public void onEvent(final String event, final JSONObject data) {
+                        public void onEvents(final List<Api.Event> events, final long seq) {
+                            // One answer of Pi is handled in one go and drawn once.
                             main.post(new Runnable() {
                                 public void run() {
-                                    if (started) handle(event, data);
+                                    if (!started || mine != generation) return;
+                                    for (Api.Event e : events) handle(e.name, e.data);
+                                    after = seq;
+                                    if (speechDue) {
+                                        speechDue = false;
+                                        flushSpeech(false);
+                                    }
+                                    scheduleRender();
                                 }
                             });
                         }
@@ -507,7 +706,7 @@ public class ChatActivity extends Activity {
                         public void onClosed(final String reason) {
                             main.post(new Runnable() {
                                 public void run() {
-                                    if (!started) return;
+                                    if (!started || mine != generation) return;
                                     online = false;
                                     busy = false;
                                     status.setText(reason + "  \u00b7  retrying");
@@ -518,7 +717,7 @@ public class ChatActivity extends Activity {
                         }
                     });
                     try {
-                        Thread.sleep(3000);
+                        Thread.sleep(2000);
                     } catch (InterruptedException e) {
                         return;
                     }
@@ -534,6 +733,7 @@ public class ChatActivity extends Activity {
         stopSpeaking();
         input.setText("");
         heard.setVisibility(View.GONE);
+        toBottom();
         new Thread(new Runnable() {
             public void run() {
                 String err = null;

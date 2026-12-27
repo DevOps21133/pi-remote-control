@@ -10,6 +10,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Calls to the /remote extension: state, prompt, abort, and the live event stream. */
 final class Api {
@@ -35,9 +37,22 @@ final class Api {
         }
     }
 
+    static final class Event {
+        final String name;
+        final JSONObject data;
+
+        Event(String name, JSONObject data) {
+            this.name = name;
+            this.data = data;
+        }
+    }
+
     interface Events {
         void onOpen();
-        void onEvent(String event, JSONObject data);
+
+        /** One answer of Pi: its events in order, and the place in Pi's list they reach up to. */
+        void onEvents(List<Event> events, long seq);
+
         void onClosed(String reason);
     }
 
@@ -98,43 +113,90 @@ final class Api {
         }
     }
 
+    /** What Pi is doing now, or null when it cannot be asked. */
+    private static JSONObject stateJson(Store.Conn c) {
+        HttpURLConnection h = null;
+        try {
+            h = open(c, "/api/state", 8000);
+            if (h.getResponseCode() != 200) return null;
+            InputStream in = h.getInputStream();
+            try {
+                return new JSONObject(readAll(in));
+            } finally {
+                in.close();
+            }
+        } catch (Exception e) {
+            if (h != null) h.disconnect();
+            return null;
+        }
+    }
+
     /**
      * Follows the session with short repeated requests (they pass through every tunnel, unlike one long stream)
-     * and blocks until the connection fails or the thread is interrupted.
+     * and blocks until the connection is lost or the thread is interrupted. after[0] is the place in Pi's list of
+     * events to go on from (-1: load everything); it moves forward with every answer, so a caller that comes back
+     * with the same array goes on where it stopped and nothing is loaded twice.
      */
-    static void stream(Store.Conn c, Events cb) {
-        long after = -1;
+    static void stream(Store.Conn c, long[] after, Events cb) {
         boolean open = false;
+        int failures = 0;
         while (!Thread.currentThread().isInterrupted()) {
             HttpURLConnection h = null;
+            boolean refused = false;
             try {
-                h = open(c, "/api/poll?after=" + after, 35000);
+                h = open(c, "/api/poll?after=" + after[0], 35000);
                 int code = h.getResponseCode();
-                if (code != 200) {
-                    cb.onClosed(code == 401 ? "Token rejected. Scan the code from /remote again." : code == 429 ? "Locked for 15 minutes after wrong tokens." : "Pi is not running /remote");
+                if (code == 401 || code == 429) {
+                    h.disconnect();
+                    cb.onClosed(code == 401 ? "Token rejected. Scan the code from /remote again." : "Locked for 15 minutes after wrong tokens.");
                     return;
                 }
-                JSONObject d = new JSONObject(readAll(h.getInputStream()));
+                if (code != 200) {
+                    refused = true;
+                    throw new java.io.IOException("status " + code);
+                }
+                JSONObject d;
+                InputStream in = h.getInputStream();
+                try {
+                    d = new JSONObject(readAll(in));
+                } finally {
+                    in.close(); // closed, not disconnected: the connection is kept for the next request
+                }
+                failures = 0;
+                List<Event> events = new ArrayList<>();
+                boolean reset = d.optBoolean("reset");
+                if (reset) {
+                    events.add(new Event("hello", d));
+                } else {
+                    org.json.JSONArray list = d.optJSONArray("events");
+                    for (int i = 0; list != null && i < list.length(); i++) {
+                        JSONObject e = list.getJSONObject(i);
+                        JSONObject data = e.optJSONObject("data");
+                        events.add(new Event(e.optString("event"), data == null ? new JSONObject() : data));
+                    }
+                }
                 if (!open) {
                     open = true;
                     cb.onOpen();
+                    // Going on after a break: the header may be out of date, so ask what Pi is doing now.
+                    JSONObject now = reset ? null : stateJson(c);
+                    if (now != null) events.add(new Event("state", now));
                 }
-                if (d.optBoolean("reset")) {
-                    cb.onEvent("hello", d);
-                } else {
-                    org.json.JSONArray events = d.optJSONArray("events");
-                    for (int i = 0; events != null && i < events.length(); i++) {
-                        JSONObject e = events.getJSONObject(i);
-                        JSONObject data = e.optJSONObject("data");
-                        cb.onEvent(e.optString("event"), data == null ? new JSONObject() : data);
-                    }
-                }
-                after = d.optLong("seq", after);
+                after[0] = d.optLong("seq", after[0]);
+                if (!events.isEmpty()) cb.onEvents(events, after[0]);
             } catch (Exception e) {
-                cb.onClosed("Connection lost");
-                return;
-            } finally {
                 if (h != null) h.disconnect();
+                if (Thread.currentThread().isInterrupted()) return;
+                // One failed request is not a lost connection: phones change networks and tunnels hiccup.
+                if (++failures >= 3) {
+                    cb.onClosed(refused ? "Pi is not running /remote" : "Connection lost");
+                    return;
+                }
+                try {
+                    Thread.sleep(500L * failures);
+                } catch (InterruptedException stop) {
+                    return;
+                }
             }
         }
     }

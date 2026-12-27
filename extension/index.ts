@@ -106,6 +106,9 @@ export default function (pi: ExtensionAPI) {
 	const waiters = new Set<() => void>();
 	let seq = 0;
 	let lastPoll = 0;
+	// The answer that is being written right now. A phone that joins or reloads in the middle gets it at once
+	// instead of waiting for the end of the message.
+	let running: Record<string, string> = { thinking: "", assistant: "" };
 	const phones = () => clients.size + (Date.now() - lastPoll < 40000 ? 1 : 0);
 	const send = (event: string, data: unknown) => {
 		recent.push({ seq: ++seq, event, data });
@@ -139,14 +142,17 @@ export default function (pi: ExtensionAPI) {
 			add("thinking", partsText(m.content, "thinking", "thinking"));
 			add("assistant", partsText(m.content, "text", "text"));
 			if (m.errorMessage) add("info", `Error: ${m.errorMessage}`);
+			running = { thinking: "", assistant: "" };
 			send("stream_end", {});
 		}
 	});
 	pi.on("message_update", async (event, ctx) => {
 		lastCtx = ctx;
 		const e: any = event.assistantMessageEvent;
-		if (e?.type === "text_delta") send("delta", { kind: "assistant", text: e.delta });
-		if (e?.type === "thinking_delta") send("delta", { kind: "thinking", text: e.delta });
+		const kind = e?.type === "text_delta" ? "assistant" : e?.type === "thinking_delta" ? "thinking" : "";
+		if (!kind || typeof e.delta !== "string" || !e.delta) return;
+		running[kind] += e.delta;
+		send("delta", { kind, text: e.delta });
 	});
 	pi.on("tool_execution_start", async (event, ctx) => {
 		lastCtx = ctx;
@@ -241,7 +247,7 @@ export default function (pi: ExtensionAPI) {
 			const after = Number(url.searchParams.get("after") ?? -1);
 			const oldest = recent.length > 0 ? recent[0].seq : seq + 1;
 			// A new phone, or one that fell behind or outlived a restart, gets the whole conversation again.
-			if (!Number.isFinite(after) || after < 0 || after > seq || after < oldest - 1) return json(200, { reset: true, items: log, state: state(), seq });
+			if (!Number.isFinite(after) || after < 0 || after > seq || after < oldest - 1) return json(200, { reset: true, items: log, live: running, state: state(), seq });
 			if (seq <= after) {
 				await new Promise<void>((resolve) => {
 					const done = () => {
@@ -257,11 +263,20 @@ export default function (pi: ExtensionAPI) {
 				if (seq > after) await new Promise((r) => setTimeout(r, 60));
 			}
 			lastPoll = Date.now();
-			return json(200, { events: recent.filter((e) => e.seq > after).map((e) => ({ event: e.event, data: e.data })), seq });
+			// Words that follow each other travel as one piece: less to send, less for the phone to draw.
+			const events: Array<{ event: string; data: any }> = [];
+			for (const e of recent) {
+				if (e.seq <= after) continue;
+				const last = events[events.length - 1];
+				const d: any = e.data;
+				if (e.event === "delta" && last?.event === "delta" && last.data.kind === d.kind) last.data = { kind: d.kind, text: last.data.text + d.text };
+				else events.push({ event: e.event, data: e.data });
+			}
+			return json(200, { events, seq });
 		}
 		if (req.method === "GET" && url.pathname === "/api/events") {
 			res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive", "X-Accel-Buffering": "no" });
-			res.write(`event: hello\ndata: ${JSON.stringify({ items: log, state: state() })}\n\n`);
+			res.write(`event: hello\ndata: ${JSON.stringify({ items: log, live: running, state: state() })}\n\n`);
 			clients.add(res);
 			showPanel(false);
 			const ping = setInterval(() => res.write(": ping\n\n"), 20000);

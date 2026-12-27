@@ -1,6 +1,6 @@
 {
   "name": "pi-remote-control",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Control a running Pi session from your phone, with voice. /remote in Pi, scan the code with the Android app.",
   "keywords": ["pi-package", "pi", "remote-control", "android", "voice"],
   "license": "MIT",
