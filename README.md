@@ -4,6 +4,10 @@ Control a running [Pi](https://pi.dev) session from your phone. Type `/remote` i
 
 **Download and step-by-step guide: https://devops21133.github.io/pi-remote-control/**
 
+> **New in 1.2.0:** the chat follows a long answer while Pi writes it and stays smooth however long it gets; scroll up to read and it waits for you; a short network break no longer reloads the conversation. [Changelog](CHANGELOG.md)
+>
+> **Want Pi to have a web browser too?** [Turbo Pi](https://devops21133.github.io/turbo-pi/) is this remote control plus a browser the model drives itself, in one package.
+
 <p>
   <img src="screenshots/list.png" width="230" alt="Connections">
   <img src="screenshots/chat.png" width="230" alt="Chat">
